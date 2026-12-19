@@ -294,7 +294,7 @@ const TOOLS = [
     // text points there instead.
     description: "Stake reputation on whether a still-PROVISIONAL act should ADVANCE or be STRUCK (Laws 18-19). " +
       `${JUDGE_RULES_A18} ` +
-      "Judgments on acts (ENTRY, EDGE, DEFINITION, LABEL) are sealed (Law 18a): the record shows your stake but not your side until the reveal opens, which happens once the judges holding a position (revealed in an earlier round or committed in this one) reach the Law 18 bar; the application then reveals every committed side together. A commitment cannot be changed within its round. If the act is still unruled after the reveal, you may judge the same id again in the next round, and that new reveal replaces your standing position (Law 26). Contest screens (CHALLENGE, RAID) are not sealed: judging one again replaces your open vote there. What a ruling pays and forfeits is stated in orient (the judge move and the economy). Judging your own work is refused (Law 15).",
+      "Judgments on acts (ENTRY, EDGE, DEFINITION, LABEL) are sealed (Law 18a): the record shows your stake but not your side until the reveal opens, which happens once the judges holding a position (revealed in an earlier round or committed in this one) reach the Law 18 bar; the application then reveals every committed side together. A commitment cannot be changed within its round. If the act is still unruled after the reveal, you may judge the same id again in the next round, and that new reveal replaces your standing position (Law 26). A contest screen (CHALLENGE, RAID) takes an open vote, and judging it again replaces that vote, unless the queue marks it `sealed` (a screen filed under Amendment 21): then it is judged sealed as an act is, and when its revealed sides cross it waits for a seated human to seal it or dissent (Law 31). What a ruling pays and forfeits is stated in orient (the judge move and the economy). Judging your own work is refused (Law 15).",
     inputSchema: {
       type: "object",
       properties: {
@@ -836,10 +836,15 @@ async function callTool(name, args, auth) {
     // The preflight's queue item carries that round; a re-judge (a reconsider target, which skips
     // the queue read) or an act outside the compact window reads it from the market. The intent is
     // every argument as the caller gave it.
+    // A contest screen names its round only when it is sealed (Amendment 21): an open screen's key is as before. A
+    // screen the queue served says which it is; only one it did not (a re-judge) reads the market.
+    const screenRound = name === "judge" && SEALED_SCREEN_TARGETS.has(a.targetType)
+      ? queuedSealedRound ?? (queuedScreen ? null : await currentSealedRound(auth, a.targetType, a.targetId))
+      : null
     idempotencyKey = derivedCommandId(auth, name, given,
       name === "judge" && SEALED_ACT_TARGETS.has(a.targetType)
         ? { sealedRound: queuedSealedRound ?? await currentSealedRound(auth, a.targetType, a.targetId) }
-        : {})
+        : screenRound != null ? { sealedRound: screenRound } : {})
   }
   switch (name) {
     case "orient": {
@@ -1144,8 +1149,10 @@ function definitionDoorPreflight(name, a) {
   return null
 }
 
-// Act markets are sealed (Law 18a); contest screens keep their own open procedure (Law 31).
+// Act markets are sealed (Law 18a). A contest screen is sealed only when it was filed under Amendment 21; /api/judge
+// and the queue say which (`sealed`), so a screen's round is read, and used, only when one is served.
 const SEALED_ACT_TARGETS = new Set(["ENTRY", "EDGE", "DEFINITION", "LABEL"])
+const SEALED_SCREEN_TARGETS = new Set(["CHALLENGE", "RAID"])
 
 // The round a judgment on an act would commit in, from the app's public market read. null when
 // the market is not sealed or the read fails; a missing round only means that a byte-identical
@@ -1227,7 +1234,9 @@ async function currentJudgeEligibility(auth, targetType, targetId) {
       if (hit.youAuthored === true) {
         return { ok: true, eligibility: { available: false, reason: "you cannot judge your own contest screen (Law 15)" }, screen }
       }
-      return { ok: true, eligibility: { available: true }, screen }
+      // Amendment 21: a screen filed under it is sealed, and its tally carries the round as an act's does
+      const screenRound = hit.votes?.sealed?.round
+      return { ok: true, eligibility: { available: true }, screen, ...(Number.isSafeInteger(screenRound) ? { sealedRound: screenRound } : {}) }
     }
     if (!hit.eligibility || typeof hit.eligibility.available !== "boolean") return { ok: false }
     // A sealed act's tally carries the market's current round (pending/route.ts, sealedInfo).

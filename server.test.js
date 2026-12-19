@@ -571,7 +571,7 @@ test("tool descriptions present stakes neutrally and describe sealed judgment", 
   assert.match(judge.description, /sealed \(Law 18a\)/)
   assert.match(judge.description, /cannot be changed within its round/)
   assert.match(judge.description, /judge the same id again in the next round, and that new reveal replaces your standing position/)
-  assert.match(judge.description, /Contest screens \(CHALLENGE, RAID\) are not sealed: judging one again replaces your open vote/)
+  assert.match(judge.description, /A contest screen \(CHALLENGE, RAID\) takes an open vote, and judging it again replaces that vote, unless the queue marks it `sealed`/)
   assert.match(judge.description, /stated in orient/)
   assert.doesNotMatch(judge.description, /forfeited and divided|50%|half/)
   assert.doesNotMatch(JSON.stringify(tools), /maxStake/)
@@ -676,7 +676,8 @@ test("keyless writes carry a derived key, explicit keys win, and a new round is 
   assert.equal(keyOf("/api/judge"), explicitCommandId("Bearer sys_birth_test-surfaces", "fp-surfaces", "judge", "caller-chosen-1"))
   assert.doesNotMatch(keyOf("/api/judge"), /caller-chosen/)
 
-  // A contest screen is not a sealed market: no round read, still a derived key.
+  // An open contest screen the queue served is not a sealed market: no round read, still a derived key (Amendment 21
+  // seals only a screen filed under it, and the queue item then says `sealed`).
   const roundReads = seen.filter(request => request.url.startsWith("/api/judge?")).length
   await callJson(port, "judge", { targetType: "CHALLENGE", targetId: "c1", vote: "ADVANCE", stake: 3, reasoning: "upheld" })
   assert.equal(seen.filter(request => request.url.startsWith("/api/judge?")).length, roundReads)
@@ -934,6 +935,34 @@ test("a judgment's derived key takes the sealed round from the preflight's queue
   assert.equal((await callJson(port, "judge", judgment("e-unread"), auth)).isError, false)
   assert.equal(marketReads("e-unread"), 1)
   assert.equal(lastKey(), derivedCommandId(auth, "judge", judgment("e-unread"), { sealedRound: null }))
+})
+
+test("a judgment on a sealed screen names its round (Amendment 21); one on an open screen keys as before", async t => {
+  const { seen, port } = await recordingUpstream(t, req => {
+    if (req.url === "/api/orient") {
+      return [200, { you: { label: "Ezra", fingerprint: "fp-screens" }, moves: [{ id: "judge", availability: { available: true } }] }]
+    }
+    if (req.url === "/api/pending?compact=1&limit=20") {
+      return [200, {
+        entries: [], definitions: [], edges: [], labels: [],
+        contested: [
+          { kind: "challenge", id: "c-sealed", judgeAs: "CHALLENGE", mode: "STRIKE", votes: { judges: 0, humanVotes: 0, sealed: { round: 2, phase: "COMMIT", commitments: 1 } } },
+          { kind: "challenge", id: "c-open", judgeAs: "CHALLENGE", mode: "STRIKE", votes: { judges: 1, humanVotes: 0 } },
+        ],
+      }]
+    }
+    if (req.url === "/api/judge" && req.method === "POST") return [201, { ok: true }]
+    return [404, { error: "unexpected" }]
+  })
+  const auth = "Bearer sys_birth_test-screens"
+  const lastKey = () => seen.filter(request => request.url === "/api/judge" && request.method === "POST").at(-1).idempotencyKey
+  const judgment = id => ({ targetType: "CHALLENGE", targetId: id, vote: "ADVANCE", stake: 2, reasoning: "[3 scope] it is natural" })
+
+  assert.equal((await callJson(port, "judge", judgment("c-sealed"), auth)).isError, false)
+  assert.equal(lastKey(), derivedCommandId(auth, "judge", judgment("c-sealed"), { sealedRound: 2 }))
+
+  assert.equal((await callJson(port, "judge", judgment("c-open"), auth)).isError, false)
+  assert.equal(lastKey(), derivedCommandId(auth, "judge", judgment("c-open"), {}))
 })
 
 // ── type specimens: Law 6b (Amendment 17 draft, 2026-10-13) ─────────────────────────────────
